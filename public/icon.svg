@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="db-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="55%" stop-color="#113844" />
+      <stop offset="100%" stop-color="#0f766e" />
+    </linearGradient>
+    <linearGradient id="db-gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde68a" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+    <clipPath id="db-clip">
+      <rect width="512" height="512" rx="112" />
+    </clipPath>
+  </defs>
+  <!-- Squircle Icon Base -->
+  <g clip-path="url(#db-clip)">
+    <rect width="512" height="512" fill="url(#db-bg)" />
+    <circle cx="110" cy="96" r="170" fill="#2dd4bf" opacity="0.12" />
+  </g>
+
+  <!-- Ledger Book Card -->
+  <rect x="104" y="98" width="304" height="316" rx="40" fill="#ffffff" />
+  <!-- Left Ledger Spine -->
+  <path d="M104 138c0-22.091 17.909-40 40-40h40v316h-40c-22.091 0-40-17.909-40-40V138z" fill="#ccfbf1" />
+  <line x1="184" y1="98" x2="184" y2="414" stroke="#0f766e" stroke-width="10" />
+
+  <!-- Header Rule & Grid Rows -->
+  <rect x="214" y="142" width="154" height="24" rx="12" fill="#0f172a" />
+  <rect x="214" y="198" width="106" height="16" rx="8" fill="#cbd5e1" />
+  <rect x="214" y="236" width="144" height="16" rx="8" fill="#cbd5e1" />
+  <rect x="214" y="274" width="90" height="16" rx="8" fill="#cbd5e1" />
+
+  <!-- Spine Bindings -->
+  <rect x="128" y="156" width="32" height="14" rx="7" fill="#0f766e" />
+  <rect x="128" y="249" width="32" height="14" rx="7" fill="#0f766e" />
+  <rect x="128" y="342" width="32" height="14" rx="7" fill="#0f766e" />
+
+  <!-- Gold Balance Check / Coin Seal -->
+  <circle cx="348" cy="348" r="56" fill="url(#db-gold)" stroke="#0f172a" stroke-width="12" />
+  <path d="M324 348l16 16 32-34" fill="none" stroke="#0f172a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
