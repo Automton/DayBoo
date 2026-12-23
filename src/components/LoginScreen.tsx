@@ -335,35 +335,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               Sign In with Password
             </button>
 
-            <details className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              <summary className="cursor-pointer font-medium text-slate-700">
-                First-time starter passwords
-              </summary>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIdentifier('tesfa127ss@gmail.com');
-                    setPasscode('admin123');
-                  }}
-                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-left hover:border-teal-600"
-                >
-                  <div className="font-semibold text-slate-900">Admin</div>
-                  <div className="font-mono text-[11px] text-slate-500">admin123</div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIdentifier('cashier@daybook.example');
-                    setPasscode('staff123');
-                  }}
-                  className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-left hover:border-teal-600"
-                >
-                  <div className="font-semibold text-slate-900">Staff</div>
-                  <div className="font-mono text-[11px] text-slate-500">staff123</div>
-                </button>
-              </div>
-            </details>
+            <p className="text-[11px] text-slate-500">If no password has been set for this account, sign in with Google and ask an administrator to set one in Settings.</p>
           </form>
         )}
       </div>
