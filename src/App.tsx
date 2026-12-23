@@ -831,6 +831,83 @@ export default function App() {
     promptPushToSheets(nextState, `Added customer ${created.name}.`);
   };
 
+  const handleCancelSale = (transaction: Transaction) => {
+    if (!currentUser || transaction.type !== 'sale' || transaction.isVoided) return;
+    setConfirmPrompt({
+      open: true,
+      title: 'Cancel this sale?',
+      description: `This will mark sale ${transaction.id} as cancelled and reverse its inventory, account balance, customer debt and loyalty totals. The original transaction remains in the audit history.`,
+      confirmLabel: 'Cancel Sale',
+      tone: 'danger',
+      details: [
+        `${transaction.productName || 'Sale'} · ${transaction.quantity || 0} units`,
+        `Amount: ${state.settings.currencySymbol}${transaction.totalAmount.toFixed(2)}`,
+        transaction.customerName ? `Customer: ${transaction.customerName}` : 'No customer linked',
+      ],
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        const now = new Date();
+        const product = state.products.find((p) => p.id === transaction.productId);
+        const customer = state.customers.find((c) => c.id === transaction.customerId);
+        const account = state.bankAccounts.find((a) => a.id === transaction.bankAccountId);
+        const updatedTransaction: Transaction = {
+          ...transaction,
+          isVoided: true,
+          voidedAt: now.toISOString(),
+          voidedBy: currentUser.name,
+          voidReason: 'Cancelled by authorized user',
+        };
+        const nextProducts = product && transaction.quantity
+          ? state.products.map((p) => p.id === product.id ? { ...p, stockQty: p.stockQty + transaction.quantity!, updatedAt: now.toISOString() } : p)
+          : state.products;
+        const reversalMovement: StockMovement | null = product && transaction.quantity ? {
+          id: `mov-void-${transaction.id}`,
+          timestamp: now.toISOString(),
+          dateISO: getTodayISO(now),
+          productId: product.id,
+          productName: product.name,
+          unitType: product.unitType,
+          unitsPerPack: product.unitsPerPack,
+          direction: 'in',
+          quantity: transaction.quantity,
+          reason: 'Return',
+          referenceId: transaction.id,
+          recordedBy: currentUser.name,
+        } : null;
+        const nextAccounts = account && transaction.paymentMethod !== 'credit'
+          ? state.bankAccounts.map((a) => a.id === account.id ? { ...a, balance: Math.round((a.balance - transaction.totalAmount) * 100) / 100, updatedAt: now.toISOString() } : a)
+          : state.bankAccounts;
+        const nextCustomers = customer ? state.customers.map((c) => {
+          if (c.id !== customer.id) return c;
+          const remainingSales = state.transactions.filter((t) => t.id !== transaction.id && !t.isVoided && t.type === 'sale' && t.customerId === c.id);
+          const reversedPoints = calculatePointsEarned(transaction.totalAmount);
+          return {
+            ...c,
+            creditBalance: transaction.paymentMethod === 'credit' ? Math.max(0, Math.round((c.creditBalance - transaction.totalAmount) * 100) / 100) : c.creditBalance,
+            loyaltyPoints: Math.max(0, c.loyaltyPoints - reversedPoints),
+            loyaltyTier: calculateLoyaltyTier(Math.max(0, c.loyaltyPoints - reversedPoints)),
+            totalSpent: Math.max(0, Math.round((c.totalSpent - transaction.totalAmount) * 100) / 100),
+            orderCount: Math.max(0, c.orderCount - 1),
+            lastOrderDate: remainingSales.sort((a, b) => b.dateISO.localeCompare(a.dateISO))[0]?.dateISO || '',
+          };
+        }) : state.customers;
+        const nextState: StoreState = {
+          ...state,
+          products: nextProducts,
+          transactions: state.transactions.map((t) => t.id === transaction.id ? updatedTransaction : t),
+          customers: nextCustomers,
+          bankAccounts: nextAccounts,
+          stockMovements: reversalMovement ? [reversalMovement, ...state.stockMovements] : state.stockMovements,
+        };
+        setState(nextState);
+        setConfirmBusy(false);
+        setConfirmPrompt((p) => ({ ...p, open: false }));
+        showToast('Sale cancelled and balances reversed.');
+        promptPushToSheets(nextState, `Sale ${transaction.id} cancelled.`);
+      },
+    });
+  };
+
   const handleUpdateCreditLimit = (customerId: string, newLimit: number) => {
     const nextState: StoreState = {
       ...state,
@@ -1046,6 +1123,7 @@ export default function App() {
             onOpenAction={(type) => setActionModal({ open: true, type })}
             onAddBankAccount={handleAddBankAccount}
             onRemoveBankAccount={handleRemoveBankAccount}
+            onCancelTransaction={handleCancelSale}
             onChangeCurrency={(symbol, code) => {
               const nextState: StoreState = {
                 ...state,
