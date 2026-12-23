@@ -599,6 +599,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       ? 'Restock'
                       : tx.type === 'credit_payment'
                       ? 'Credit Payment'
+                      : tx.type === 'opening_balance'
+                      ? 'Opening Balance'
                       : 'Expense';
 
                   return (
