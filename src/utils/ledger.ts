@@ -116,7 +116,7 @@ export function filterHomeTransactions(
   filter: HomeFilter
 ): Transaction[] {
   const todayList = transactions
-    .filter((tx) => tx.dateISO === todayISO)
+    .filter((tx) => !tx.isVoided && tx.dateISO === todayISO)
     .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
   if (filter === 'all') return todayList;
@@ -142,7 +142,7 @@ export interface TodaySummary {
 }
 
 export function computeTodaySummary(transactions: Transaction[], todayISO: string): TodaySummary {
-  const todayTx = transactions.filter((tx) => tx.dateISO === todayISO);
+  const todayTx = transactions.filter((tx) => !tx.isVoided && tx.dateISO === todayISO);
   let salesTotal = 0;
   let cashAndBankSales = 0;
   let creditIssued = 0;
@@ -190,6 +190,7 @@ export function filterTransactionsByPeriod(
   rangeEnd?: string
 ): Transaction[] {
   return transactions.filter((tx) => {
+    if (tx.isVoided) return false;
     if (mode === 'day') return tx.dateISO === selectedDay;
     if (mode === 'month') return tx.dateISO.startsWith(selectedMonth);
     if (mode === 'range') {
@@ -212,7 +213,7 @@ export interface ProductSalesAggregate {
 export function getTopSellingProducts(transactions: Transaction[]): ProductSalesAggregate[] {
   const map = new Map<string, ProductSalesAggregate>();
   for (const tx of transactions) {
-    if (tx.type !== 'sale' || !tx.productId || !tx.productName) continue;
+    if (tx.isVoided || tx.type !== 'sale' || !tx.productId || !tx.productName) continue;
     const prev = map.get(tx.productId) || {
       productId: tx.productId,
       productName: tx.productName,
@@ -239,7 +240,7 @@ export interface CustomerPurchaseAggregate {
 export function getTopCustomers(transactions: Transaction[]): CustomerPurchaseAggregate[] {
   const map = new Map<string, CustomerPurchaseAggregate>();
   for (const tx of transactions) {
-    if (tx.type !== 'sale' || !tx.customerId || !tx.customerName) continue;
+    if (tx.isVoided || tx.type !== 'sale' || !tx.customerId || !tx.customerName) continue;
     const prev = map.get(tx.customerId) || {
       customerId: tx.customerId,
       customerName: tx.customerName,
@@ -268,6 +269,7 @@ export interface DailySeriesPoint {
 export function getDailySeries(transactions: Transaction[]): DailySeriesPoint[] {
   const map = new Map<string, DailySeriesPoint>();
   for (const tx of transactions) {
+    if (tx.isVoided) continue;
     const existing = map.get(tx.dateISO) || {
       dateISO: tx.dateISO,
       label: tx.dateISO.slice(5), // MM-DD
@@ -357,7 +359,7 @@ export function getCustomerMonthlyTrends(
 ): Array<{ month: string; total: number; credit: number }> {
   const map = new Map<string, { month: string; total: number; credit: number }>();
   for (const tx of transactions) {
-    if (tx.customerId !== customerId || tx.type !== 'sale') continue;
+    if (tx.isVoided || tx.customerId !== customerId || tx.type !== 'sale') continue;
     const month = tx.dateISO.slice(0, 7);
     const prev = map.get(month) || { month, total: 0, credit: 0 };
     prev.total += tx.totalAmount;
