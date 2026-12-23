@@ -796,21 +796,38 @@ export default function App() {
       | 'orderCount'
       | 'lastOrderDate'
       | 'creditBalance'
-    >
+    > & { openingBalance: number }
   ) => {
+    const { openingBalance, ...customerData } = data;
     const created: Customer = {
-      ...data,
+      ...customerData,
       id: `cust-${Date.now()}`,
-      creditBalance: 0,
+      creditBalance: Math.max(0, openingBalance),
       loyaltyPoints: 0,
       loyaltyTier: 'Bronze',
       totalSpent: 0,
       orderCount: 0,
       lastOrderDate: '',
     };
-    const nextState = { ...state, customers: [created, ...state.customers] };
+    const openingTransaction: Transaction | null = created.creditBalance > 0 ? {
+      id: `tx-opening-${created.id}`,
+      timestamp: new Date().toISOString(),
+      dateISO: getTodayISO(),
+      type: 'opening_balance',
+      totalAmount: created.creditBalance,
+      paymentMethod: 'credit',
+      customerId: created.id,
+      customerName: created.name,
+      notes: 'Existing debt recorded when customer was added.',
+      recordedBy: currentUser?.name || 'User',
+    } : null;
+    const nextState = {
+      ...state,
+      customers: [created, ...state.customers],
+      transactions: openingTransaction ? [openingTransaction, ...state.transactions] : state.transactions,
+    };
     setState(nextState);
-    showToast(`Added customer ${created.name}.`);
+    showToast(openingTransaction ? `Added ${created.name} with opening debt recorded.` : `Added customer ${created.name}.`);
     promptPushToSheets(nextState, `Added customer ${created.name}.`);
   };
 
