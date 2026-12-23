@@ -82,7 +82,7 @@ export interface Customer {
   notes?: string;
 }
 
-export type TransactionType = 'sale' | 'restock' | 'expense' | 'credit_payment';
+export type TransactionType = 'sale' | 'restock' | 'expense' | 'credit_payment' | 'opening_balance';
 
 export type PaymentMethod = 'cash' | 'bank' | 'credit';
 
