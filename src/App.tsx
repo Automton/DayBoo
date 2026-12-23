@@ -182,14 +182,17 @@ export default function App() {
   }, []);
 
   const syncDownFromGoogle = useCallback(
-    async (token: string, spreadsheetId: string) => {
-      if (syncQueueRunning.current || pendingSyncState.current) {
-        throw new Error('Local changes are waiting to sync. Pulling now could overwrite them. Resolve the pending sync first.');
-      }
+    async (token: string, spreadsheetId: string, preserveLocalIfDirty = false) => {
+      const hasPendingLocalChanges = syncQueueRunning.current || pendingSyncState.current !== null;
+      if (hasPendingLocalChanges && !preserveLocalIfDirty) return;
       setIsSyncing(true);
       try {
         const pulled = await pullStateFromSheets(token, spreadsheetId, state.settings);
-        if (pulled.hasData) {
+        if (pulled.hasData && hasPendingLocalChanges) {
+          // A deliberate manual pull refreshes the conflict baseline but preserves the local snapshot.
+          spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(token, spreadsheetId);
+          showToast('Your local unsynced changes were preserved. Press Sync Sheets if you want this device’s version to replace the spreadsheet.', 'err');
+        } else if (pulled.hasData) {
           setState((prev) => ({
             ...prev,
             products: pulled.products || prev.products,
@@ -207,7 +210,7 @@ export default function App() {
         setIsSyncing(false);
       }
     },
-    [state.settings]
+    [state.settings, showToast]
   );
 
   // Real-time background pull interval when Google Sheets is connected
@@ -1219,8 +1222,8 @@ export default function App() {
                 const token = getWorkspaceAccessToken();
                 if (!token || !state.settings.spreadsheetId) return;
                 try {
-                  await syncDownFromGoogle(token, state.settings.spreadsheetId);
-                  showToast('Pulled latest data from Google Sheets.');
+                  await syncDownFromGoogle(token, state.settings.spreadsheetId, true);
+                  if (!pendingSyncState.current) showToast('Pulled latest data from Google Sheets.');
                 } catch (err: any) {
                   showToast(err?.message || 'Failed to pull from Google Sheets.', 'err');
                 }
