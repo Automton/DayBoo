@@ -124,6 +124,9 @@ export async function connectExistingDayBookSpreadsheet(
   spreadsheetInput?: string
 ): Promise<{ spreadsheetId: string; spreadsheetUrl: string; title: string; created: boolean }> {
   const parsedId = extractSpreadsheetId(spreadsheetInput || '');
+  if (!parsedId) {
+    throw new Error('Enter the exact Google Spreadsheet ID or URL. DayBook will not guess or automatically select a spreadsheet by name.');
+  }
   if (parsedId) {
     const meta = await getSpreadsheetMetadata(accessToken, parsedId);
     return {
@@ -189,24 +192,7 @@ export async function findOrCreateDayBookSpreadsheet(
   accessToken: string,
   title = 'DayBook Store Database'
 ): Promise<{ spreadsheetId: string; spreadsheetUrl: string; title: string; created: boolean }> {
-  const q = encodeURIComponent(
-    `name = '${title.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`
-  );
-  const search = await googleFetch(
-    `${DRIVE_BASE}?q=${q}&fields=files(id,name,webViewLink)&orderBy=modifiedTime desc`,
-    accessToken
-  );
-
-  if (Array.isArray(search.files) && search.files.length > 0) {
-    const existing = search.files[0];
-    return {
-      spreadsheetId: existing.id,
-      spreadsheetUrl: existing.webViewLink || `https://docs.google.com/spreadsheets/d/${existing.id}`,
-      title: existing.name,
-      created: false,
-    };
-  }
-
+  // Never silently reuse a same-name workbook: each request creates a distinct workspace.
   return createNewDayBookSpreadsheet(accessToken, title);
 }
 
