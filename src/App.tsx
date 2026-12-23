@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -29,6 +29,7 @@ import {
   connectExistingDayBookSpreadsheet,
   createNewDayBookSpreadsheet,
   getSpreadsheetMetadata,
+  getSpreadsheetModifiedTime,
   pullStateFromSheets,
   pushStateToSheets,
   sendGmailNotification,
@@ -117,23 +118,8 @@ export default function App() {
   const [activePage, setActivePage] = useState<PageId>('home');
   const [lastAuthPrefs, setLastAuthPrefs] = useState<LastAuthPrefs>(() => loadLastAuthPrefs());
 
-  // Auth & Workspace connection state (persisted across reloads until user clicks Sign Out)
-  const [currentUser, setCurrentUser] = useState<AppUser | null>(() => {
-    if (typeof window !== 'undefined') {
-      const initial = loadInitialState();
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') {
-        return initial.users[0] || null;
-      }
-      try {
-        const savedUserId = localStorage.getItem(ACTIVE_SESSION_KEY);
-        return resolveRestoredUser(initial.users, savedUserId);
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  });
+  // A fresh app session always requires the user to authenticate again.
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [isGoogleConnected, setIsGoogleConnected] = useState(false);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -160,6 +146,9 @@ export default function App() {
     onConfirm: () => {},
   });
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const pendingSyncState = useRef<StoreState | null>(null);
+  const syncQueueRunning = useRef(false);
+  const spreadsheetModifiedTime = useRef<string | null>(null);
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     setToastMessage({ text, tone });
@@ -306,6 +295,7 @@ export default function App() {
         };
 
         setState(nextState);
+        spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(accessToken, targetSheetId);
         setCurrentUser(adminUser);
         try {
           localStorage.setItem(ACTIVE_SESSION_KEY, adminUser.id);
@@ -344,6 +334,7 @@ export default function App() {
         return;
       }
 
+      spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(accessToken, targetSheetId);
       const pulled = await pullStateFromSheets(accessToken, targetSheetId, {
         ...state.settings,
         spreadsheetId: targetSheetId,
@@ -473,6 +464,8 @@ export default function App() {
       // ignore
     }
     setIsGoogleConnected(false);
+    spreadsheetModifiedTime.current = null;
+    pendingSyncState.current = null;
     setCurrentUser(null);
     setActivePage('home');
   };
@@ -480,34 +473,46 @@ export default function App() {
   const promptPushToSheets = useCallback(
     (nextState: StoreState, reasonSummary: string) => {
       const token = getWorkspaceAccessToken();
-      if (!isGoogleConnected || !token || !nextState.settings.spreadsheetId) {
-        return;
-      }
-      setConfirmPrompt({
-        open: true,
-        title: 'Update Google Sheets Database?',
-        description: `${reasonSummary} Confirm writing these updated rows to "${nextState.settings.spreadsheetTitle}" on Google Drive.`,
-        confirmLabel: 'Sync to Google Sheets',
-        details: [
-          `Spreadsheet ID: ${nextState.settings.spreadsheetId}`,
-          `Updated products, ledger transactions, bank balances, and customer records`,
-        ],
-        onConfirm: async () => {
-          setConfirmBusy(true);
-          setIsSyncing(true);
-          try {
-            await pushStateToSheets(token, nextState.settings.spreadsheetId, nextState);
+      const spreadsheetId = nextState.settings.spreadsheetId;
+      if (!isGoogleConnected || !token || !spreadsheetId) return;
+
+      // Coalesce rapid edits and serialize writes. The newest local snapshot wins.
+      pendingSyncState.current = nextState;
+      if (syncQueueRunning.current) return;
+      syncQueueRunning.current = true;
+      setIsSyncing(true);
+
+      void (async () => {
+        try {
+          while (pendingSyncState.current) {
+            const snapshot = pendingSyncState.current;
+            pendingSyncState.current = null;
+            const latestToken = getWorkspaceAccessToken();
+            if (!latestToken) throw new Error('Google authorization expired. Reconnect Google to sync.');
+            const expected = spreadsheetModifiedTime.current || undefined;
+            const modifiedTime = await pushStateToSheets(
+              latestToken,
+              snapshot.settings.spreadsheetId,
+              snapshot,
+              expected
+            );
+            spreadsheetModifiedTime.current = modifiedTime;
             setLastSyncedAt(new Date().toLocaleTimeString());
-            showToast('Synced changes to Google Sheets.');
-          } catch (err: any) {
-            showToast(err?.message || 'Google Sheets sync failed.', 'err');
-          } finally {
-            setIsSyncing(false);
-            setConfirmBusy(false);
-            setConfirmPrompt((p) => ({ ...p, open: false }));
           }
-        },
-      });
+          showToast('Changes saved to Google Sheets.');
+        } catch (err: any) {
+          pendingSyncState.current = null;
+          const message = err?.message || 'Google Sheets sync failed.';
+          if (message.includes('SYNC_CONFLICT')) {
+            showToast('Sync paused: Google Sheets changed elsewhere. Pull the latest data before making more changes.', 'err');
+          } else {
+            showToast(message, 'err');
+          }
+        } finally {
+          syncQueueRunning.current = false;
+          setIsSyncing(false);
+        }
+      })();
     },
     [isGoogleConnected, showToast]
   );
