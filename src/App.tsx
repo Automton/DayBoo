@@ -98,12 +98,16 @@ function loadInitialState(): StoreState {
     if (raw) {
       const parsed = JSON.parse(raw) as StoreState;
       if (parsed && Array.isArray(parsed.products) && Array.isArray(parsed.bankAccounts)) {
-        const users = (parsed.users || []).map((u) => {
-          if (u.passcodeHash) return u;
-          const fallbackPass =
-            u.role === 'admin' ? 'admin123' : u.role === 'manager' ? 'manager123' : 'staff123';
-          return { ...u, passcodeHash: hashPasscode(fallbackPass) };
-        });
+        const legacyStarterHashes = new Set([
+          hashPasscode('admin123'),
+          hashPasscode('manager123'),
+          hashPasscode('staff123'),
+        ]);
+        const users = (parsed.users || []).map((u) =>
+          u.passcodeHash && legacyStarterHashes.has(u.passcodeHash)
+            ? { ...u, passcodeHash: undefined }
+            : u
+        );
         return { ...parsed, users };
       }
     }
@@ -283,7 +287,6 @@ export default function App() {
             permissions: getDefaultPermissionsForRole('admin'),
             active: true,
             addedAt: new Date().toISOString(),
-            passcodeHash: hashPasscode('admin123'),
           };
           baseState.users = [adminUser, ...baseState.users];
         }
@@ -370,7 +373,7 @@ export default function App() {
           permissions: getDefaultPermissionsForRole(role),
           active: true,
           addedAt: new Date().toISOString(),
-          passcodeHash: hashPasscode(isSheetInitializer ? 'admin123' : 'staff123'),
+          passcodeHash: undefined,
         };
         resolvedUsers = isSheetInitializer ? [matchedUser, ...resolvedUsers] : [...resolvedUsers, matchedUser];
       }
