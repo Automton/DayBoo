@@ -473,11 +473,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                           </div>
                           <div className="mt-0.5 text-slate-500">
                             <span className="font-mono">{tx.dateISO}</span> ·{' '}
-                            {tx.paymentMethod === 'credit'
-                              ? 'Charged to Credit'
-                              : `Paid via ${tx.bankAccountName || tx.paymentMethod}`}
+                            {tx.type === 'opening_balance' ? 'Existing debt at registration' : tx.paymentMethod === 'credit' ? 'Charged to Credit' : `Paid via ${tx.bankAccountName || tx.paymentMethod}`}
                             {tx.notes ? ` · ${tx.notes}` : ''}
                           </div>
+                          {tx.isVoided && <div className="mt-1 text-[11px] font-semibold text-red-700">Cancelled {tx.voidedAt ? `· ${new Date(tx.voidedAt).toLocaleDateString()}` : ''}</div>}
                         </div>
                         <span
                           className={`font-mono font-semibold tabular-nums whitespace-nowrap ${
