@@ -19,6 +19,7 @@ interface ReportsViewProps {
   currencySymbol: string;
   permissions: RolePermissions;
   onEmailReport: (subject: string, bodyText: string) => void;
+  onCancelSale: (transaction: Transaction) => void;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
@@ -27,6 +28,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   currencySymbol,
   permissions,
   onEmailReport,
+  onCancelSale,
 }) => {
   const todayISO = getTodayISO();
   const currentMonthISO = getCurrentMonthISO();
@@ -49,6 +51,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       ),
     [transactions, mode, selectedDay, selectedMonth, rangeStart, rangeEnd]
   );
+
+  const periodSales = useMemo(() => transactions.filter((tx) => {
+    if (mode === 'day') return tx.dateISO === selectedDay && tx.type === 'sale';
+    if (mode === 'month') return tx.dateISO.startsWith(selectedMonth) && tx.type === 'sale';
+    if (rangeStart && tx.dateISO < rangeStart) return false;
+    if (rangeEnd && tx.dateISO > rangeEnd) return false;
+    return tx.type === 'sale';
+  }).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()), [transactions, mode, selectedDay, selectedMonth, rangeStart, rangeEnd]);
 
   const metrics = useMemo(() => {
     let sales = 0;
@@ -301,6 +311,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             Email Report
           </button>
         </div>
+      </section>
+
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="border-b border-slate-200 px-5 py-4">
+          <h2 className="font-display text-base font-semibold text-slate-900">Sales in this period</h2>
+          <p className="text-xs text-slate-500">Cancel a saved sale here, including sales from previous days. Cancelled entries remain visible for audit.</p>
+        </div>
+        {periodSales.length === 0 ? <p className="p-5 text-xs text-slate-500">No sales in this period.</p> : (
+          <div className="divide-y divide-slate-100">
+            {periodSales.map((tx) => (
+              <div key={tx.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-slate-900">{tx.productName || 'Sale'} · {tx.quantity || 0} units</div>
+                  <div className="mt-0.5 text-xs text-slate-500">{tx.dateISO} · {tx.customerName || 'Walk-in'} · {tx.id}</div>
+                  {tx.isVoided && <div className="mt-1 text-[11px] font-semibold text-red-700">Cancelled {tx.voidedAt ? `on ${new Date(tx.voidedAt).toLocaleString()}` : ''}{tx.voidedBy ? ` by ${tx.voidedBy}` : ''}</div>}
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="font-mono text-sm font-semibold text-slate-900">{formatCurrency(tx.totalAmount, currencySymbol)}</span>
+                  {tx.isVoided ? <span className="text-xs font-semibold text-red-700">Cancelled</span> : permissions.canManageSettings ? <button type="button" onClick={() => onCancelSale(tx)} className="rounded-md border border-red-200 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50">Cancel sale</button> : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Period Summary KPIs */}
