@@ -104,6 +104,10 @@ export interface Transaction {
   expenseCategory?: string;
   notes: string;
   recordedBy: string;
+  isVoided?: boolean;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: string;
 }
 
 export interface StockMovement {
