@@ -222,6 +222,15 @@ export async function getSpreadsheetMetadata(accessToken: string, spreadsheetId:
   };
 }
 
+export async function getSpreadsheetModifiedTime(accessToken: string, spreadsheetId: string): Promise<string> {
+  const file = await googleFetch(
+    `${DRIVE_BASE}/${encodeURIComponent(spreadsheetId)}?fields=id,modifiedTime`,
+    accessToken
+  );
+  if (!file.modifiedTime) throw new Error('Google Drive did not return a spreadsheet modification time.');
+  return String(file.modifiedTime);
+}
+
 async function ensureRequiredTabs(accessToken: string, spreadsheetId: string): Promise<string[]> {
   const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
   const missing = REQUIRED_TABS.filter((tab) => !meta.tabNames.includes(tab));
@@ -242,8 +251,13 @@ async function ensureRequiredTabs(accessToken: string, spreadsheetId: string): P
 export async function pushStateToSheets(
   accessToken: string,
   spreadsheetId: string,
-  state: StoreState
-): Promise<void> {
+  state: StoreState,
+  expectedModifiedTime?: string
+): Promise<string> {
+  const currentModifiedTime = await getSpreadsheetModifiedTime(accessToken, spreadsheetId);
+  if (expectedModifiedTime && currentModifiedTime !== expectedModifiedTime) {
+    throw new Error('SYNC_CONFLICT: This spreadsheet was changed on another device or in Google Sheets. Pull the latest data before syncing your local changes.');
+  }
   await ensureRequiredTabs(accessToken, spreadsheetId);
 
   const productRows = [
@@ -361,18 +375,17 @@ export async function pushStateToSheets(
     ['notifications', JSON.stringify(state.settings.notifications)],
   ];
 
-  // Clear existing ranges cleanly first so deletions don't leave trailing stale rows
-  await googleFetch(
-    `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        ranges: REQUIRED_TABS.map((tab) => `${tab}!A1:Z5000`),
-      }),
-    }
+  const rowCounts = new Map<string, number>();
+  const existing = await googleFetch(
+    `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchGet?${REQUIRED_TABS.map((tab) => `ranges=${encodeURIComponent(`${tab}!A1:Z5000`)}`).join('&')}`,
+    accessToken
   );
+  for (const range of existing.valueRanges || []) {
+    const tab = String(range.range || '').split('!')[0].replace(/'/g, '');
+    rowCounts.set(tab, Array.isArray(range.values) ? range.values.length : 0);
+  }
 
+  // Write all tabs first. Never blank the live workbook before its replacement is ready.
   await googleFetch(
     `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
     accessToken,
@@ -392,6 +405,31 @@ export async function pushStateToSheets(
       }),
     }
   );
+
+  // Remove only obsolete trailing rows, and only after the replacement write succeeded.
+  const nextRows: Record<string, number> = {
+    Products: productRows.length,
+    Transactions: transactionRows.length,
+    Customers: customerRows.length,
+    BankAccounts: bankRows.length,
+    StockMovements: movementRows.length,
+    Users: userRows.length,
+    Settings: settingsRows.length,
+  };
+  const staleRanges = REQUIRED_TABS.flatMap((tab) => {
+    const oldCount = rowCounts.get(tab) || 0;
+    const newCount = nextRows[tab];
+    return oldCount > newCount ? [`${tab}!${newCount + 1}:${oldCount}`] : [];
+  });
+  if (staleRanges.length) {
+    await googleFetch(
+      `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
+      accessToken,
+      { method: 'POST', body: JSON.stringify({ ranges: staleRanges }) }
+    );
+  }
+
+  return getSpreadsheetModifiedTime(accessToken, spreadsheetId);
 }
 
 export async function pullStateFromSheets(
