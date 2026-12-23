@@ -57,6 +57,10 @@ const HEADERS: Record<(typeof REQUIRED_TABS)[number], string[]> = {
     'expenseCategory',
     'notes',
     'recordedBy',
+    'isVoided',
+    'voidedAt',
+    'voidedBy',
+    'voidReason',
   ],
   Customers: [
     'id',
@@ -298,6 +302,10 @@ export async function pushStateToSheets(
       t.expenseCategory || '',
       t.notes,
       t.recordedBy,
+      t.isVoided ? 'TRUE' : 'FALSE',
+      t.voidedAt || '',
+      t.voidedBy || '',
+      t.voidReason || '',
     ]),
   ];
 
@@ -508,6 +516,10 @@ export async function pullStateFromSheets(
       expenseCategory: r[14] || undefined,
       notes: r[15] || '',
       recordedBy: r[16] || 'User',
+      isVoided: r[17] === 'TRUE' || r[17] === 'true',
+      voidedAt: r[18] || undefined,
+      voidedBy: r[19] || undefined,
+      voidReason: r[20] || undefined,
     }));
 
   const customers: Customer[] = (rangeMap.get('Customers') || [])
