@@ -502,9 +502,11 @@ export default function App() {
       setIsSyncing(true);
 
       void (async () => {
+        let failedSnapshot: StoreState | null = null;
         try {
           while (pendingSyncState.current) {
             const snapshot = pendingSyncState.current;
+            failedSnapshot = snapshot;
             pendingSyncState.current = null;
             const latestToken = getWorkspaceAccessToken();
             if (!latestToken) throw new Error('Google authorization expired. Reconnect Google to sync.');
@@ -521,7 +523,7 @@ export default function App() {
           showToast('Changes saved to Google Sheets.');
         } catch (err: any) {
           // Keep the failed snapshot locally; never silently discard changes that did not reach Sheets.
-          if (!pendingSyncState.current) pendingSyncState.current = snapshot;
+          if (!pendingSyncState.current && failedSnapshot) pendingSyncState.current = failedSnapshot;
           const message = err?.message || 'Google Sheets sync failed.';
           if (message.includes('SYNC_CONFLICT')) {
             showToast('Sync paused: Google Sheets changed elsewhere. Pull the latest data before making more changes.', 'err');
