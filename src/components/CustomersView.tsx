@@ -21,7 +21,7 @@ interface CustomersViewProps {
   transactions: Transaction[];
   currencySymbol: string;
   permissions: RolePermissions;
-  onAddCustomer: (customer: Omit<Customer, 'id' | 'loyaltyPoints' | 'loyaltyTier' | 'totalSpent' | 'orderCount' | 'lastOrderDate' | 'creditBalance'>) => void;
+  onAddCustomer: (customer: Omit<Customer, 'id' | 'loyaltyPoints' | 'loyaltyTier' | 'totalSpent' | 'orderCount' | 'lastOrderDate' | 'creditBalance'> & { openingBalance: number }) => void;
   onUpdateCreditLimit: (customerId: string, newLimit: number) => void;
   onRecordCreditPayment: (customerId: string) => void;
   onEmailCustomer: (customer: Customer) => void;
@@ -50,6 +50,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [newEmail, setNewEmail] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newLimit, setNewLimit] = useState('2500');
+  const [hasOpeningBalance, setHasOpeningBalance] = useState(false);
+  const [newOpeningBalance, setNewOpeningBalance] = useState('0');
   const [newNotes, setNewNotes] = useState('');
   const selectNewestNextRef = useRef(false);
 
@@ -112,6 +114,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       email: newEmail.trim(),
       phone: newPhone.trim(),
       creditLimit: Math.max(0, Number(newLimit) || 0),
+      openingBalance: hasOpeningBalance ? Math.max(0, Number(newOpeningBalance) || 0) : 0,
       notes: newNotes.trim() || undefined,
     });
     setNewName('');
@@ -119,6 +122,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     setNewEmail('');
     setNewPhone('');
     setNewLimit('2500');
+    setHasOpeningBalance(false);
+    setNewOpeningBalance('0');
     setNewNotes('');
     setAddModalOpen(false);
   };
@@ -462,6 +467,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                           <div className="font-medium text-slate-900">
                             {tx.type === 'credit_payment'
                               ? 'Credit Repayment'
+                              : tx.type === 'opening_balance'
+                              ? 'Opening Balance'
                               : `${tx.productName || 'Order'} (${tx.quantity || 1} units)`}
                           </div>
                           <div className="mt-0.5 text-slate-500">
@@ -576,6 +583,19 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
                   />
                 </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-800">
+                  <input type="checkbox" checked={hasOpeningBalance} onChange={(e) => setHasOpeningBalance(e.target.checked)} className="h-4 w-4 rounded border-slate-300 text-teal-700 focus:ring-teal-700" />
+                  This customer already owes money
+                </label>
+                {hasOpeningBalance && (
+                  <div className="mt-2">
+                    <label htmlFor="cust-opening-balance" className="block text-xs font-medium text-slate-700">Existing debt / opening balance ({currencySymbol.trim()})</label>
+                    <input id="cust-opening-balance" type="number" min="0.01" step="0.01" required value={newOpeningBalance} onChange={(e) => setNewOpeningBalance(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-teal-700 focus:outline-none" />
+                    <p className="mt-1 text-[11px] text-slate-500">This will be recorded as an opening balance, not as a new sale.</p>
+                  </div>
+                )}
               </div>
               <div>
                 <label htmlFor="cust-email" className="block text-xs font-medium text-slate-700">
