@@ -183,6 +183,9 @@ export default function App() {
 
   const syncDownFromGoogle = useCallback(
     async (token: string, spreadsheetId: string) => {
+      if (syncQueueRunning.current || pendingSyncState.current) {
+        throw new Error('Local changes are waiting to sync. Pulling now could overwrite them. Resolve the pending sync first.');
+      }
       setIsSyncing(true);
       try {
         const pulled = await pullStateFromSheets(token, spreadsheetId, state.settings);
@@ -197,6 +200,7 @@ export default function App() {
             users: pulled.users && pulled.users.length > 0 ? pulled.users : prev.users,
             settings: pulled.settings || prev.settings,
           }));
+          spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(token, spreadsheetId);
           setLastSyncedAt(new Date().toLocaleTimeString());
         }
       } finally {
@@ -320,7 +324,7 @@ export default function App() {
           onConfirm: async () => {
             setConfirmBusy(true);
             try {
-              await pushStateToSheets(accessToken, targetSheetId, nextState);
+              spreadsheetModifiedTime.current = await pushStateToSheets(accessToken, targetSheetId, nextState, spreadsheetModifiedTime.current || undefined);
               setLastSyncedAt(new Date().toLocaleTimeString());
               showToast(`Initialized "${targetTitle}" on Google Drive.`);
             } catch (err: any) {
@@ -413,7 +417,7 @@ export default function App() {
           onConfirm: async () => {
             setConfirmBusy(true);
             try {
-              await pushStateToSheets(accessToken, targetSheetId, nextState);
+              spreadsheetModifiedTime.current = await pushStateToSheets(accessToken, targetSheetId, nextState, spreadsheetModifiedTime.current || undefined);
               setLastSyncedAt(new Date().toLocaleTimeString());
               showToast('Google Sheets database initialized on Google Drive.');
             } catch (err: any) {
@@ -501,7 +505,8 @@ export default function App() {
           }
           showToast('Changes saved to Google Sheets.');
         } catch (err: any) {
-          pendingSyncState.current = null;
+          // Keep the failed snapshot locally; never silently discard changes that did not reach Sheets.
+          if (!pendingSyncState.current) pendingSyncState.current = snapshot;
           const message = err?.message || 'Google Sheets sync failed.';
           if (message.includes('SYNC_CONFLICT')) {
             showToast('Sync paused: Google Sheets changed elsewhere. Pull the latest data before making more changes.', 'err');
