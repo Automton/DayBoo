@@ -1146,6 +1146,7 @@ export default function App() {
               customers={state.customers}
               currencySymbol={state.settings.currencySymbol}
               permissions={permissions}
+              onCancelSale={handleCancelSale}
               onEmailReport={(subject, body) =>
                 triggerGmailWithConfirm(
                   state.settings.notifications.alertRecipientEmail,
