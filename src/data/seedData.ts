@@ -1,5 +1,5 @@
 import type { StoreState } from '../types';
-import { getDefaultPermissionsForRole, getTodayISO, hashPasscode } from '../utils/ledger';
+import { getDefaultPermissionsForRole, getTodayISO } from '../utils/ledger';
 
 function shiftDaysISO(baseDate: Date, deltaDays: number): string {
   const d = new Date(baseDate);
@@ -512,7 +512,6 @@ export function createInitialSeedState(adminEmail = 'tesfa127ss@gmail.com'): Sto
         permissions: getDefaultPermissionsForRole('admin'),
         active: true,
         addedAt: `${twoMonthsAgo}T09:00:00`,
-        passcodeHash: hashPasscode('admin123'),
       },
       {
         id: 'usr-manager',
@@ -522,7 +521,6 @@ export function createInitialSeedState(adminEmail = 'tesfa127ss@gmail.com'): Sto
         permissions: getDefaultPermissionsForRole('manager'),
         active: true,
         addedAt: `${lastMonth}T09:00:00`,
-        passcodeHash: hashPasscode('manager123'),
       },
       {
         id: 'usr-staff',
@@ -532,7 +530,6 @@ export function createInitialSeedState(adminEmail = 'tesfa127ss@gmail.com'): Sto
         permissions: getDefaultPermissionsForRole('staff'),
         active: true,
         addedAt: `${lastMonth}T10:00:00`,
-        passcodeHash: hashPasscode('staff123'),
       },
     ],
     settings: {
@@ -596,7 +593,6 @@ export function createBlankStoreState(
         permissions: getDefaultPermissionsForRole('admin'),
         active: true,
         addedAt: nowISO,
-        passcodeHash: hashPasscode('admin123'),
       },
     ],
     settings: {

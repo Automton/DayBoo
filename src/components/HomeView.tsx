@@ -45,6 +45,7 @@ interface HomeViewProps {
   onAddBankAccount: (acc: Omit<BankAccount, 'id' | 'updatedAt'>) => void;
   onRemoveBankAccount: (acc: BankAccount) => void;
   onChangeCurrency?: (symbol: string, code: string) => void;
+  onCancelTransaction: (transaction: Transaction) => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -57,6 +58,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onAddBankAccount,
   onRemoveBankAccount,
   onChangeCurrency,
+  onCancelTransaction,
 }) => {
   const [balanceHidden, setBalanceHidden] = useState(false);
   const [dissected, setDissected] = useState(false);
@@ -579,6 +581,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <th className="px-4 py-3">Details &amp; Counterparty</th>
                   <th className="px-4 py-3">Settlement</th>
                   <th className="px-5 py-3 text-right">Amount</th>
+                  <th className="px-4 py-3 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -596,6 +599,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       ? 'Restock'
                       : tx.type === 'credit_payment'
                       ? 'Credit Payment'
+                      : tx.type === 'opening_balance'
+                      ? 'Opening Balance'
                       : 'Expense';
 
                   return (
@@ -649,6 +654,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       >
                         {isInflow ? '+' : isCredit ? '' : '-'}
                         {formatCurrency(tx.totalAmount, currencySymbol)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {tx.type === 'sale' && !tx.isVoided && permissions.canManageSettings ? (
+                          <button type="button" onClick={() => onCancelTransaction(tx)} className="rounded-md border border-red-200 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap">Cancel sale</button>
+                        ) : tx.isVoided ? (
+                          <span className="text-[11px] font-semibold text-red-600">Cancelled</span>
+                        ) : null}
                       </td>
                     </tr>
                   );

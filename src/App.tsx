@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -29,6 +29,7 @@ import {
   connectExistingDayBookSpreadsheet,
   createNewDayBookSpreadsheet,
   getSpreadsheetMetadata,
+  getSpreadsheetModifiedTime,
   pullStateFromSheets,
   pushStateToSheets,
   sendGmailNotification,
@@ -97,12 +98,16 @@ function loadInitialState(): StoreState {
     if (raw) {
       const parsed = JSON.parse(raw) as StoreState;
       if (parsed && Array.isArray(parsed.products) && Array.isArray(parsed.bankAccounts)) {
-        const users = (parsed.users || []).map((u) => {
-          if (u.passcodeHash) return u;
-          const fallbackPass =
-            u.role === 'admin' ? 'admin123' : u.role === 'manager' ? 'manager123' : 'staff123';
-          return { ...u, passcodeHash: hashPasscode(fallbackPass) };
-        });
+        const legacyStarterHashes = new Set([
+          hashPasscode('admin123'),
+          hashPasscode('manager123'),
+          hashPasscode('staff123'),
+        ]);
+        const users = (parsed.users || []).map((u) =>
+          u.passcodeHash && legacyStarterHashes.has(u.passcodeHash)
+            ? { ...u, passcodeHash: undefined }
+            : u
+        );
         return { ...parsed, users };
       }
     }
@@ -117,23 +122,8 @@ export default function App() {
   const [activePage, setActivePage] = useState<PageId>('home');
   const [lastAuthPrefs, setLastAuthPrefs] = useState<LastAuthPrefs>(() => loadLastAuthPrefs());
 
-  // Auth & Workspace connection state (persisted across reloads until user clicks Sign Out)
-  const [currentUser, setCurrentUser] = useState<AppUser | null>(() => {
-    if (typeof window !== 'undefined') {
-      const initial = loadInitialState();
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') {
-        return initial.users[0] || null;
-      }
-      try {
-        const savedUserId = localStorage.getItem(ACTIVE_SESSION_KEY);
-        return resolveRestoredUser(initial.users, savedUserId);
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  });
+  // A fresh app session always requires the user to authenticate again.
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [isGoogleConnected, setIsGoogleConnected] = useState(false);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -160,6 +150,9 @@ export default function App() {
     onConfirm: () => {},
   });
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const pendingSyncState = useRef<StoreState | null>(null);
+  const syncQueueRunning = useRef(false);
+  const spreadsheetModifiedTime = useRef<string | null>(null);
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     setToastMessage({ text, tone });
@@ -193,11 +186,17 @@ export default function App() {
   }, []);
 
   const syncDownFromGoogle = useCallback(
-    async (token: string, spreadsheetId: string) => {
+    async (token: string, spreadsheetId: string, preserveLocalIfDirty = false) => {
+      const hasPendingLocalChanges = syncQueueRunning.current || pendingSyncState.current !== null;
+      if (hasPendingLocalChanges && !preserveLocalIfDirty) return;
       setIsSyncing(true);
       try {
         const pulled = await pullStateFromSheets(token, spreadsheetId, state.settings);
-        if (pulled.hasData) {
+        if (pulled.hasData && hasPendingLocalChanges) {
+          // A deliberate manual pull refreshes the conflict baseline but preserves the local snapshot.
+          spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(token, spreadsheetId);
+          showToast('Your local unsynced changes were preserved. Press Sync Sheets if you want this device’s version to replace the spreadsheet.', 'err');
+        } else if (pulled.hasData) {
           setState((prev) => ({
             ...prev,
             products: pulled.products || prev.products,
@@ -208,13 +207,14 @@ export default function App() {
             users: pulled.users && pulled.users.length > 0 ? pulled.users : prev.users,
             settings: pulled.settings || prev.settings,
           }));
+          spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(token, spreadsheetId);
           setLastSyncedAt(new Date().toLocaleTimeString());
         }
       } finally {
         setIsSyncing(false);
       }
     },
-    [state.settings]
+    [state.settings, showToast]
   );
 
   // Real-time background pull interval when Google Sheets is connected
@@ -287,7 +287,6 @@ export default function App() {
             permissions: getDefaultPermissionsForRole('admin'),
             active: true,
             addedAt: new Date().toISOString(),
-            passcodeHash: hashPasscode('admin123'),
           };
           baseState.users = [adminUser, ...baseState.users];
         }
@@ -306,6 +305,7 @@ export default function App() {
         };
 
         setState(nextState);
+        spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(accessToken, targetSheetId);
         setCurrentUser(adminUser);
         try {
           localStorage.setItem(ACTIVE_SESSION_KEY, adminUser.id);
@@ -330,7 +330,7 @@ export default function App() {
           onConfirm: async () => {
             setConfirmBusy(true);
             try {
-              await pushStateToSheets(accessToken, targetSheetId, nextState);
+              spreadsheetModifiedTime.current = await pushStateToSheets(accessToken, targetSheetId, nextState, spreadsheetModifiedTime.current || undefined);
               setLastSyncedAt(new Date().toLocaleTimeString());
               showToast(`Initialized "${targetTitle}" on Google Drive.`);
             } catch (err: any) {
@@ -344,12 +344,16 @@ export default function App() {
         return;
       }
 
-      const pulled = await pullStateFromSheets(accessToken, targetSheetId, {
-        ...state.settings,
-        spreadsheetId: targetSheetId,
-        spreadsheetUrl: targetUrl,
-        spreadsheetTitle: targetTitle,
-      });
+      spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(accessToken, targetSheetId);
+      const pendingLocalState = pendingSyncState.current;
+      const pulled = pendingLocalState
+        ? { hasData: true, ...pendingLocalState }
+        : await pullStateFromSheets(accessToken, targetSheetId, {
+            ...state.settings,
+            spreadsheetId: targetSheetId,
+            spreadsheetUrl: targetUrl,
+            spreadsheetTitle: targetTitle,
+          });
 
       let resolvedUsers = state.users;
       if (pulled.hasData && pulled.users && pulled.users.length > 0) {
@@ -369,7 +373,7 @@ export default function App() {
           permissions: getDefaultPermissionsForRole(role),
           active: true,
           addedAt: new Date().toISOString(),
-          passcodeHash: hashPasscode(isSheetInitializer ? 'admin123' : 'staff123'),
+          passcodeHash: undefined,
         };
         resolvedUsers = isSheetInitializer ? [matchedUser, ...resolvedUsers] : [...resolvedUsers, matchedUser];
       }
@@ -398,6 +402,7 @@ export default function App() {
       };
 
       setState(nextState);
+      if (pendingLocalState) pendingSyncState.current = nextState;
       setCurrentUser(matchedUser);
       try {
         localStorage.setItem(ACTIVE_SESSION_KEY, matchedUser.id);
@@ -409,7 +414,9 @@ export default function App() {
       saveLastAuthPrefs(prefs);
       setLastSyncedAt(new Date().toLocaleTimeString());
 
-      if (!pulled.hasData) {
+      if (pendingLocalState) {
+        showToast('Your offline changes were kept on this device. Press Sync Sheets to upload them.');
+      } else if (!pulled.hasData) {
         setConfirmPrompt({
           open: true,
           title: 'Populate Empty Google Sheet?',
@@ -422,7 +429,7 @@ export default function App() {
           onConfirm: async () => {
             setConfirmBusy(true);
             try {
-              await pushStateToSheets(accessToken, targetSheetId, nextState);
+              spreadsheetModifiedTime.current = await pushStateToSheets(accessToken, targetSheetId, nextState, spreadsheetModifiedTime.current || undefined);
               setLastSyncedAt(new Date().toLocaleTimeString());
               showToast('Google Sheets database initialized on Google Drive.');
             } catch (err: any) {
@@ -473,6 +480,8 @@ export default function App() {
       // ignore
     }
     setIsGoogleConnected(false);
+    spreadsheetModifiedTime.current = null;
+    pendingSyncState.current = null;
     setCurrentUser(null);
     setActivePage('home');
   };
@@ -480,34 +489,55 @@ export default function App() {
   const promptPushToSheets = useCallback(
     (nextState: StoreState, reasonSummary: string) => {
       const token = getWorkspaceAccessToken();
-      if (!isGoogleConnected || !token || !nextState.settings.spreadsheetId) {
+      const spreadsheetId = nextState.settings.spreadsheetId;
+      if (!spreadsheetId) return;
+
+      // Keep a local dirty snapshot even while offline or awaiting Google authorization.
+      pendingSyncState.current = nextState;
+      if (!isGoogleConnected || !token) {
+        showToast('Saved on this device. Reconnect Google and press Sync Sheets to upload it.');
         return;
       }
-      setConfirmPrompt({
-        open: true,
-        title: 'Update Google Sheets Database?',
-        description: `${reasonSummary} Confirm writing these updated rows to "${nextState.settings.spreadsheetTitle}" on Google Drive.`,
-        confirmLabel: 'Sync to Google Sheets',
-        details: [
-          `Spreadsheet ID: ${nextState.settings.spreadsheetId}`,
-          `Updated products, ledger transactions, bank balances, and customer records`,
-        ],
-        onConfirm: async () => {
-          setConfirmBusy(true);
-          setIsSyncing(true);
-          try {
-            await pushStateToSheets(token, nextState.settings.spreadsheetId, nextState);
+
+      // Coalesce rapid edits and serialize writes. The newest local snapshot wins.
+      if (syncQueueRunning.current) return;
+      syncQueueRunning.current = true;
+      setIsSyncing(true);
+
+      void (async () => {
+        let failedSnapshot: StoreState | null = null;
+        try {
+          while (pendingSyncState.current) {
+            const snapshot = pendingSyncState.current;
+            failedSnapshot = snapshot;
+            pendingSyncState.current = null;
+            const latestToken = getWorkspaceAccessToken();
+            if (!latestToken) throw new Error('Google authorization expired. Reconnect Google to sync.');
+            const expected = spreadsheetModifiedTime.current || undefined;
+            const modifiedTime = await pushStateToSheets(
+              latestToken,
+              snapshot.settings.spreadsheetId,
+              snapshot,
+              expected
+            );
+            spreadsheetModifiedTime.current = modifiedTime;
             setLastSyncedAt(new Date().toLocaleTimeString());
-            showToast('Synced changes to Google Sheets.');
-          } catch (err: any) {
-            showToast(err?.message || 'Google Sheets sync failed.', 'err');
-          } finally {
-            setIsSyncing(false);
-            setConfirmBusy(false);
-            setConfirmPrompt((p) => ({ ...p, open: false }));
           }
-        },
-      });
+          showToast('Changes saved to Google Sheets.');
+        } catch (err: any) {
+          // Keep the failed snapshot locally; never silently discard changes that did not reach Sheets.
+          if (!pendingSyncState.current && failedSnapshot) pendingSyncState.current = failedSnapshot;
+          const message = err?.message || 'Google Sheets sync failed.';
+          if (message.includes('SYNC_CONFLICT')) {
+            showToast('Sync paused: Google Sheets changed elsewhere. Pull the latest data before making more changes.', 'err');
+          } else {
+            showToast(message, 'err');
+          }
+        } finally {
+          syncQueueRunning.current = false;
+          setIsSyncing(false);
+        }
+      })();
     },
     [isGoogleConnected, showToast]
   );
@@ -791,22 +821,116 @@ export default function App() {
       | 'orderCount'
       | 'lastOrderDate'
       | 'creditBalance'
-    >
+    > & { openingBalance: number }
   ) => {
+    const { openingBalance, ...customerData } = data;
     const created: Customer = {
-      ...data,
+      ...customerData,
       id: `cust-${Date.now()}`,
-      creditBalance: 0,
+      creditBalance: Math.max(0, openingBalance),
       loyaltyPoints: 0,
       loyaltyTier: 'Bronze',
       totalSpent: 0,
       orderCount: 0,
       lastOrderDate: '',
     };
-    const nextState = { ...state, customers: [created, ...state.customers] };
+    const openingTransaction: Transaction | null = created.creditBalance > 0 ? {
+      id: `tx-opening-${created.id}`,
+      timestamp: new Date().toISOString(),
+      dateISO: getTodayISO(),
+      type: 'opening_balance',
+      totalAmount: created.creditBalance,
+      paymentMethod: 'credit',
+      customerId: created.id,
+      customerName: created.name,
+      notes: 'Existing debt recorded when customer was added.',
+      recordedBy: currentUser?.name || 'User',
+    } : null;
+    const nextState = {
+      ...state,
+      customers: [created, ...state.customers],
+      transactions: openingTransaction ? [openingTransaction, ...state.transactions] : state.transactions,
+    };
     setState(nextState);
-    showToast(`Added customer ${created.name}.`);
+    showToast(openingTransaction ? `Added ${created.name} with opening debt recorded.` : `Added customer ${created.name}.`);
     promptPushToSheets(nextState, `Added customer ${created.name}.`);
+  };
+
+  const handleCancelSale = (transaction: Transaction) => {
+    if (!currentUser || transaction.type !== 'sale' || transaction.isVoided) return;
+    setConfirmPrompt({
+      open: true,
+      title: 'Cancel this sale?',
+      description: `This will mark sale ${transaction.id} as cancelled and reverse its inventory, account balance, customer debt and loyalty totals. The original transaction remains in the audit history.`,
+      confirmLabel: 'Cancel Sale',
+      tone: 'danger',
+      details: [
+        `${transaction.productName || 'Sale'} · ${transaction.quantity || 0} units`,
+        `Amount: ${state.settings.currencySymbol}${transaction.totalAmount.toFixed(2)}`,
+        transaction.customerName ? `Customer: ${transaction.customerName}` : 'No customer linked',
+      ],
+      onConfirm: async () => {
+        setConfirmBusy(true);
+        const now = new Date();
+        const product = state.products.find((p) => p.id === transaction.productId);
+        const customer = state.customers.find((c) => c.id === transaction.customerId);
+        const account = state.bankAccounts.find((a) => a.id === transaction.bankAccountId);
+        const updatedTransaction: Transaction = {
+          ...transaction,
+          isVoided: true,
+          voidedAt: now.toISOString(),
+          voidedBy: currentUser.name,
+          voidReason: 'Cancelled by authorized user',
+        };
+        const nextProducts = product && transaction.quantity
+          ? state.products.map((p) => p.id === product.id ? { ...p, stockQty: p.stockQty + transaction.quantity!, updatedAt: now.toISOString() } : p)
+          : state.products;
+        const reversalMovement: StockMovement | null = product && transaction.quantity ? {
+          id: `mov-void-${transaction.id}`,
+          timestamp: now.toISOString(),
+          dateISO: getTodayISO(now),
+          productId: product.id,
+          productName: product.name,
+          unitType: product.unitType,
+          unitsPerPack: product.unitsPerPack,
+          direction: 'in',
+          quantity: transaction.quantity,
+          reason: 'Return',
+          referenceId: transaction.id,
+          recordedBy: currentUser.name,
+        } : null;
+        const nextAccounts = account && transaction.paymentMethod !== 'credit'
+          ? state.bankAccounts.map((a) => a.id === account.id ? { ...a, balance: Math.round((a.balance - transaction.totalAmount) * 100) / 100, updatedAt: now.toISOString() } : a)
+          : state.bankAccounts;
+        const nextCustomers = customer ? state.customers.map((c) => {
+          if (c.id !== customer.id) return c;
+          const remainingSales = state.transactions.filter((t) => t.id !== transaction.id && !t.isVoided && t.type === 'sale' && t.customerId === c.id);
+          const reversedPoints = calculatePointsEarned(transaction.totalAmount);
+          return {
+            ...c,
+            creditBalance: transaction.paymentMethod === 'credit' ? Math.max(0, Math.round((c.creditBalance - transaction.totalAmount) * 100) / 100) : c.creditBalance,
+            loyaltyPoints: Math.max(0, c.loyaltyPoints - reversedPoints),
+            loyaltyTier: calculateLoyaltyTier(Math.max(0, c.loyaltyPoints - reversedPoints)),
+            totalSpent: Math.max(0, Math.round((c.totalSpent - transaction.totalAmount) * 100) / 100),
+            orderCount: Math.max(0, c.orderCount - 1),
+            lastOrderDate: remainingSales.sort((a, b) => b.dateISO.localeCompare(a.dateISO))[0]?.dateISO || '',
+          };
+        }) : state.customers;
+        const nextState: StoreState = {
+          ...state,
+          products: nextProducts,
+          transactions: state.transactions.map((t) => t.id === transaction.id ? updatedTransaction : t),
+          customers: nextCustomers,
+          bankAccounts: nextAccounts,
+          stockMovements: reversalMovement ? [reversalMovement, ...state.stockMovements] : state.stockMovements,
+        };
+        setState(nextState);
+        setConfirmBusy(false);
+        setConfirmPrompt((p) => ({ ...p, open: false }));
+        showToast('Sale cancelled and balances reversed.');
+        promptPushToSheets(nextState, `Sale ${transaction.id} cancelled.`);
+      },
+    });
   };
 
   const handleUpdateCreditLimit = (customerId: string, newLimit: number) => {
@@ -1024,6 +1148,7 @@ export default function App() {
             onOpenAction={(type) => setActionModal({ open: true, type })}
             onAddBankAccount={handleAddBankAccount}
             onRemoveBankAccount={handleRemoveBankAccount}
+            onCancelTransaction={handleCancelSale}
             onChangeCurrency={(symbol, code) => {
               const nextState: StoreState = {
                 ...state,
@@ -1046,6 +1171,7 @@ export default function App() {
               customers={state.customers}
               currencySymbol={state.settings.currencySymbol}
               permissions={permissions}
+              onCancelSale={handleCancelSale}
               onEmailReport={(subject, body) =>
                 triggerGmailWithConfirm(
                   state.settings.notifications.alertRecipientEmail,
@@ -1113,8 +1239,8 @@ export default function App() {
                 const token = getWorkspaceAccessToken();
                 if (!token || !state.settings.spreadsheetId) return;
                 try {
-                  await syncDownFromGoogle(token, state.settings.spreadsheetId);
-                  showToast('Pulled latest data from Google Sheets.');
+                  await syncDownFromGoogle(token, state.settings.spreadsheetId, true);
+                  if (!pendingSyncState.current) showToast('Pulled latest data from Google Sheets.');
                 } catch (err: any) {
                   showToast(err?.message || 'Failed to pull from Google Sheets.', 'err');
                 }

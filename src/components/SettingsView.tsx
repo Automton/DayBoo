@@ -138,14 +138,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleAddUserSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userEmail.trim() || !userName.trim()) return;
+    if (!userEmail.trim() || !userName.trim() || !userPasscode.trim()) return;
     onAddUser({
       email: userEmail.trim().toLowerCase(),
       name: userName.trim(),
       role: userRole,
       permissions: getDefaultPermissionsForRole(userRole),
       active: true,
-      passcodeHash: hashPasscode(userPasscode.trim() || 'staff123'),
+      passcodeHash: hashPasscode(userPasscode.trim()),
     });
     setUserName('');
     setUserEmail('');
@@ -344,9 +344,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           />
           <input
             type="password"
+            required
+            minLength={8}
             value={userPasscode}
             onChange={(e) => setUserPasscode(e.target.value)}
-            placeholder="Password (default staff123)"
+            placeholder="Set an initial password"
             aria-label="New user password"
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
           />

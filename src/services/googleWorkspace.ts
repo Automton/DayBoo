@@ -8,7 +8,7 @@ import type {
   StoreState,
   Transaction,
 } from '../types';
-import { extractSpreadsheetId, getDefaultPermissionsForRole } from '../utils/ledger';
+import { extractSpreadsheetId, getDefaultPermissionsForRole, hashPasscode } from '../utils/ledger';
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3/files';
@@ -57,6 +57,10 @@ const HEADERS: Record<(typeof REQUIRED_TABS)[number], string[]> = {
     'expenseCategory',
     'notes',
     'recordedBy',
+    'isVoided',
+    'voidedAt',
+    'voidedBy',
+    'voidReason',
   ],
   Customers: [
     'id',
@@ -120,6 +124,9 @@ export async function connectExistingDayBookSpreadsheet(
   spreadsheetInput?: string
 ): Promise<{ spreadsheetId: string; spreadsheetUrl: string; title: string; created: boolean }> {
   const parsedId = extractSpreadsheetId(spreadsheetInput || '');
+  if (!parsedId) {
+    throw new Error('Enter the exact Google Spreadsheet ID or URL. DayBook will not guess or automatically select a spreadsheet by name.');
+  }
   if (parsedId) {
     const meta = await getSpreadsheetMetadata(accessToken, parsedId);
     return {
@@ -185,24 +192,7 @@ export async function findOrCreateDayBookSpreadsheet(
   accessToken: string,
   title = 'DayBook Store Database'
 ): Promise<{ spreadsheetId: string; spreadsheetUrl: string; title: string; created: boolean }> {
-  const q = encodeURIComponent(
-    `name = '${title.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`
-  );
-  const search = await googleFetch(
-    `${DRIVE_BASE}?q=${q}&fields=files(id,name,webViewLink)&orderBy=modifiedTime desc`,
-    accessToken
-  );
-
-  if (Array.isArray(search.files) && search.files.length > 0) {
-    const existing = search.files[0];
-    return {
-      spreadsheetId: existing.id,
-      spreadsheetUrl: existing.webViewLink || `https://docs.google.com/spreadsheets/d/${existing.id}`,
-      title: existing.name,
-      created: false,
-    };
-  }
-
+  // Never silently reuse a same-name workbook: each request creates a distinct workspace.
   return createNewDayBookSpreadsheet(accessToken, title);
 }
 
@@ -220,6 +210,15 @@ export async function getSpreadsheetMetadata(accessToken: string, spreadsheetId:
     title: (data.properties?.title as string) || 'DayBook Store Database',
     tabNames,
   };
+}
+
+export async function getSpreadsheetModifiedTime(accessToken: string, spreadsheetId: string): Promise<string> {
+  const file = await googleFetch(
+    `${DRIVE_BASE}/${encodeURIComponent(spreadsheetId)}?fields=id,modifiedTime`,
+    accessToken
+  );
+  if (!file.modifiedTime) throw new Error('Google Drive did not return a spreadsheet modification time.');
+  return String(file.modifiedTime);
 }
 
 async function ensureRequiredTabs(accessToken: string, spreadsheetId: string): Promise<string[]> {
@@ -242,8 +241,13 @@ async function ensureRequiredTabs(accessToken: string, spreadsheetId: string): P
 export async function pushStateToSheets(
   accessToken: string,
   spreadsheetId: string,
-  state: StoreState
-): Promise<void> {
+  state: StoreState,
+  expectedModifiedTime?: string
+): Promise<string> {
+  const currentModifiedTime = await getSpreadsheetModifiedTime(accessToken, spreadsheetId);
+  if (expectedModifiedTime && currentModifiedTime !== expectedModifiedTime) {
+    throw new Error('SYNC_CONFLICT: This spreadsheet was changed on another device or in Google Sheets. Pull the latest data before syncing your local changes.');
+  }
   await ensureRequiredTabs(accessToken, spreadsheetId);
 
   const productRows = [
@@ -284,6 +288,10 @@ export async function pushStateToSheets(
       t.expenseCategory || '',
       t.notes,
       t.recordedBy,
+      t.isVoided ? 'TRUE' : 'FALSE',
+      t.voidedAt || '',
+      t.voidedBy || '',
+      t.voidReason || '',
     ]),
   ];
 
@@ -361,18 +369,17 @@ export async function pushStateToSheets(
     ['notifications', JSON.stringify(state.settings.notifications)],
   ];
 
-  // Clear existing ranges cleanly first so deletions don't leave trailing stale rows
-  await googleFetch(
-    `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        ranges: REQUIRED_TABS.map((tab) => `${tab}!A1:Z5000`),
-      }),
-    }
+  const rowCounts = new Map<string, number>();
+  const existing = await googleFetch(
+    `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchGet?${REQUIRED_TABS.map((tab) => `ranges=${encodeURIComponent(`${tab}!A1:Z5000`)}`).join('&')}`,
+    accessToken
   );
+  for (const range of existing.valueRanges || []) {
+    const tab = String(range.range || '').split('!')[0].replace(/'/g, '');
+    rowCounts.set(tab, Array.isArray(range.values) ? range.values.length : 0);
+  }
 
+  // Write all tabs first. Never blank the live workbook before its replacement is ready.
   await googleFetch(
     `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
     accessToken,
@@ -392,6 +399,31 @@ export async function pushStateToSheets(
       }),
     }
   );
+
+  // Remove only obsolete trailing rows, and only after the replacement write succeeded.
+  const nextRows: Record<string, number> = {
+    Products: productRows.length,
+    Transactions: transactionRows.length,
+    Customers: customerRows.length,
+    BankAccounts: bankRows.length,
+    StockMovements: movementRows.length,
+    Users: userRows.length,
+    Settings: settingsRows.length,
+  };
+  const staleRanges = REQUIRED_TABS.flatMap((tab) => {
+    const oldCount = rowCounts.get(tab) || 0;
+    const newCount = nextRows[tab];
+    return oldCount > newCount ? [`${tab}!${newCount + 1}:${oldCount}`] : [];
+  });
+  if (staleRanges.length) {
+    await googleFetch(
+      `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
+      accessToken,
+      { method: 'POST', body: JSON.stringify({ ranges: staleRanges }) }
+    );
+  }
+
+  return getSpreadsheetModifiedTime(accessToken, spreadsheetId);
 }
 
 export async function pullStateFromSheets(
@@ -470,6 +502,10 @@ export async function pullStateFromSheets(
       expenseCategory: r[14] || undefined,
       notes: r[15] || '',
       recordedBy: r[16] || 'User',
+      isVoided: r[17] === 'TRUE' || r[17] === 'true',
+      voidedAt: r[18] || undefined,
+      voidedBy: r[19] || undefined,
+      voidReason: r[20] || undefined,
     }));
 
   const customers: Customer[] = (rangeMap.get('Customers') || [])
@@ -533,6 +569,8 @@ export async function pullStateFromSheets(
       } catch {
         // ignore parse fallback
       }
+      const legacyStarterHashes = new Set([hashPasscode('admin123'), hashPasscode('manager123'), hashPasscode('staff123')]);
+      const storedHash = r[7] || undefined;
       return {
         id: r[0],
         email: r[1] || '',
@@ -541,7 +579,7 @@ export async function pullStateFromSheets(
         permissions,
         active: r[5] !== 'false',
         addedAt: r[6] || '',
-        passcodeHash: r[7] || undefined,
+        passcodeHash: storedHash && !legacyStarterHashes.has(storedHash) ? storedHash : undefined,
       };
     });
 
