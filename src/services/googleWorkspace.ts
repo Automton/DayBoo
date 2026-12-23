@@ -8,7 +8,7 @@ import type {
   StoreState,
   Transaction,
 } from '../types';
-import { extractSpreadsheetId, getDefaultPermissionsForRole } from '../utils/ledger';
+import { extractSpreadsheetId, getDefaultPermissionsForRole, hashPasscode } from '../utils/ledger';
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3/files';
@@ -569,6 +569,8 @@ export async function pullStateFromSheets(
       } catch {
         // ignore parse fallback
       }
+      const legacyStarterHashes = new Set([hashPasscode('admin123'), hashPasscode('manager123'), hashPasscode('staff123')]);
+      const storedHash = r[7] || undefined;
       return {
         id: r[0],
         email: r[1] || '',
@@ -577,7 +579,7 @@ export async function pullStateFromSheets(
         permissions,
         active: r[5] !== 'false',
         addedAt: r[6] || '',
-        passcodeHash: r[7] || undefined,
+        passcodeHash: storedHash && !legacyStarterHashes.has(storedHash) ? storedHash : undefined,
       };
     });
 
