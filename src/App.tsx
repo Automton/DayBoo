@@ -342,12 +342,15 @@ export default function App() {
       }
 
       spreadsheetModifiedTime.current = await getSpreadsheetModifiedTime(accessToken, targetSheetId);
-      const pulled = await pullStateFromSheets(accessToken, targetSheetId, {
-        ...state.settings,
-        spreadsheetId: targetSheetId,
-        spreadsheetUrl: targetUrl,
-        spreadsheetTitle: targetTitle,
-      });
+      const pendingLocalState = pendingSyncState.current;
+      const pulled = pendingLocalState
+        ? { hasData: true, ...pendingLocalState }
+        : await pullStateFromSheets(accessToken, targetSheetId, {
+            ...state.settings,
+            spreadsheetId: targetSheetId,
+            spreadsheetUrl: targetUrl,
+            spreadsheetTitle: targetTitle,
+          });
 
       let resolvedUsers = state.users;
       if (pulled.hasData && pulled.users && pulled.users.length > 0) {
@@ -396,6 +399,7 @@ export default function App() {
       };
 
       setState(nextState);
+      if (pendingLocalState) pendingSyncState.current = nextState;
       setCurrentUser(matchedUser);
       try {
         localStorage.setItem(ACTIVE_SESSION_KEY, matchedUser.id);
@@ -407,7 +411,9 @@ export default function App() {
       saveLastAuthPrefs(prefs);
       setLastSyncedAt(new Date().toLocaleTimeString());
 
-      if (!pulled.hasData) {
+      if (pendingLocalState) {
+        showToast('Your offline changes were kept on this device. Press Sync Sheets to upload them.');
+      } else if (!pulled.hasData) {
         setConfirmPrompt({
           open: true,
           title: 'Populate Empty Google Sheet?',
@@ -481,10 +487,16 @@ export default function App() {
     (nextState: StoreState, reasonSummary: string) => {
       const token = getWorkspaceAccessToken();
       const spreadsheetId = nextState.settings.spreadsheetId;
-      if (!isGoogleConnected || !token || !spreadsheetId) return;
+      if (!spreadsheetId) return;
+
+      // Keep a local dirty snapshot even while offline or awaiting Google authorization.
+      pendingSyncState.current = nextState;
+      if (!isGoogleConnected || !token) {
+        showToast('Saved on this device. Reconnect Google and press Sync Sheets to upload it.');
+        return;
+      }
 
       // Coalesce rapid edits and serialize writes. The newest local snapshot wins.
-      pendingSyncState.current = nextState;
       if (syncQueueRunning.current) return;
       syncQueueRunning.current = true;
       setIsSyncing(true);
